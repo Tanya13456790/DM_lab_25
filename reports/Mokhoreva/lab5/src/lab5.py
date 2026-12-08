@@ -5,6 +5,8 @@ import time
 import warnings
 warnings.filterwarnings('ignore')
 
+import matplotlib.pyplot as plt
+
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
@@ -17,7 +19,6 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals
 DATA_FILE  = "glass.data"          # ← поставьте реальное имя вашего файла
 DATA_PATH  = os.path.join(SCRIPT_DIR, DATA_FILE)
 
-# Если в файле нет заголовков (как в оригинальном glass.data), задаём имена вручную:
 col_names = ['Id', 'RI', 'Na', 'Mg', 'Al', 'Si', 'K', 'Ca', 'Ba', 'Fe', 'Type']
 df = pd.read_csv(DATA_PATH, header=None, names=col_names)
 
@@ -28,22 +29,17 @@ print(df.info())
 print("\nРаспределение классов:")
 print(df['Type'].value_counts().sort_index())
 
-# ---------- 2. Предобработка ----------
-# Удаляем идентификатор — он не несёт информации для классификации
 if 'Id' in df.columns:
     df = df.drop(columns=['Id'])
 
-# Проверка пропусков
 print("\nПропуски по колонкам:")
 print(df.isna().sum()[df.isna().sum() > 0] if df.isna().any().any() else "Пропусков нет.")
 
-# Заполняем пропуски медианой (на случай, если они есть)
 numeric_cols = df.select_dtypes(include=[np.number]).columns
 for col in numeric_cols:
     if df[col].isna().any():
         df[col] = df[col].fillna(df[col].median())
 
-# ---------- 3. Разделение на X и y ----------
 target_column = 'Type'
 X = df.drop(columns=[target_column])
 y = df[target_column].astype(int)
@@ -51,23 +47,16 @@ y = df[target_column].astype(int)
 print(f"\nПризнаки: {X.columns.tolist()}")
 print(f"Целевая переменная: {target_column}, классы: {sorted(y.unique())}")
 
-# ---------- 4. Разделение на обучающую и тестовую выборки ----------
-# Стратификация обязательна из-за сильного дисбаланса классов (класс 6 — 9 объектов)
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, random_state=42, stratify=y
 )
 print(f"\nРазмер обучающей выборки: {X_train.shape}")
 print(f"Размер тестовой выборки:  {X_test.shape}")
 
-# ---------- 5. Стандартизация ----------
-# fit ТОЛЬКО на train, transform на train и test — чтобы не было утечки данных
 scaler = StandardScaler()
 X_train_scaled = scaler.fit_transform(X_train)
 X_test_scaled = scaler.transform(X_test)
 
-# ---------- 6. Модели ----------
-# XGBoost в многоклассовой задаче требует указания objective и num_class через fit-параметры,
-# но в новых версиях достаточно передать num_class при инициализации.
 models = {
     "Decision Tree": DecisionTreeClassifier(random_state=42),
     "Random Forest": RandomForestClassifier(random_state=42, n_estimators=200),
@@ -88,16 +77,39 @@ models = {
     )
 }
 
-# XGBoost ожидает классы 0..K-1, а в датасете классы 1..7 — сдвигаем метки
-# (CatBoost и sklearn-модели работают с произвольными метками, но для единообразия
-#  приведём y к 0..K-1 один раз)
 classes_sorted = sorted(y.unique())
 label_map = {c: i for i, c in enumerate(classes_sorted)}
 inv_map = {i: c for c, i in label_map.items()}
 y_train_enc = y_train.map(label_map)
 y_test_enc = y_test.map(label_map)
 
-# ---------- 7. Обучение и оценка ----------
+def plot_confusion_matrix(y_true, y_pred, labels, title):
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+
+    fig, ax = plt.subplots(figsize=(8, 6))
+    im = ax.imshow(cm, interpolation='nearest', cmap=plt.cm.Blues)
+    ax.figure.colorbar(im, ax=ax)
+
+    ax.set(xticks=np.arange(cm.shape[1]),
+           yticks=np.arange(cm.shape[0]),
+           xticklabels=labels, yticklabels=labels,
+           title=title,
+           ylabel='Истинный класс',
+           xlabel='Предсказанный класс')
+
+    plt.setp(ax.get_xticklabels(), rotation=45, ha="right", rotation_mode="anchor")
+
+    thresh = cm.max() / 2.
+    for i in range(cm.shape[0]):
+        for j in range(cm.shape[1]):
+            ax.text(j, i, format(cm[i, j], 'd'),
+                    ha="center", va="center",
+                    color="white" if cm[i, j] > thresh else "black")
+
+    fig.tight_layout()
+    plt.show()
+
+
 results = {}
 
 for name, model in models.items():
@@ -115,12 +127,15 @@ for name, model in models.items():
 
     print(f"Время обучения: {train_time:.2f} сек")
     print(f"Accuracy: {acc:.4f}")
-    print("\nМатрица ошибок:")
+    
+    print("\nМатрица ошибок (текст):")
     print(confusion_matrix(y_test, y_pred, labels=classes_sorted))
+    
     print("\nClassification report:")
     print(classification_report(y_test, y_pred, labels=classes_sorted, zero_division=0))
 
-# ---------- 8. Сравнение моделей ----------
+    plot_confusion_matrix(y_test, y_pred, classes_sorted, f'Матрица ошибок: {name}')
+
 print("\n" + "="*60)
 print("Сравнение моделей:")
 for name, (acc, t) in sorted(results.items(), key=lambda x: x[1][0], reverse=True):
